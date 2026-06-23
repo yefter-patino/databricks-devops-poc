@@ -1,0 +1,19 @@
+# ====================================================================
+# terraform.tfvars.example
+#
+# 1. Copy this file:        cp terraform.tfvars.example terraform.tfvars
+# 2. Fill in your value(s) below in terraform.tfvars
+#
+# The real terraform.tfvars is in .gitignore, so your subscription ID
+# never gets pushed to GitHub. The .example file is safe to commit.
+# ====================================================================
+
+# Get yours with: az account show --query id -o tsv
+subscription_id = "00000000-0000-0000-0000-000000000000"
+
+# Everything below already has a default in variables.tf.
+# Uncomment only if you want to override.
+# prefix        = "yefter"
+# env           = "dev"
+# location      = "eastus"
+# notebook_path = "/Users/yefter.patino@techconsulting.tech/yefter-databricks-poc/sales_data_processing"

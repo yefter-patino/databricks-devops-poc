@@ -1,0 +1,127 @@
+# ====================================================================
+# azure-pipelines.yml — CI/CD for the Databricks DevOps POC
+#
+# STAGE 1 (CI - Validate): check Python syntax + Terraform code, create a
+#                          build version, publish the notebook as an artifact.
+# STAGE 2 (CD - Deploy):   download the artifact, upload the notebook into
+#                          the Databricks workspace, trigger the job.
+#
+# How this maps to the JD's GitLab CI + Harness + Nexus stack:
+#   GitLab CI stages            -> Azure DevOps stages (below)
+#   GitLab dotenv artifact      -> the "SetVersion" output variable
+#   Nexus Repository artifact   -> PublishPipelineArtifact / DownloadPipelineArtifact
+#   Harness CD deployment       -> the Deploy stage
+#
+# REQUIRED pipeline variables (set in Azure DevOps UI -> Edit -> Variables):
+#   DATABRICKS_HOST    -> workspace URL, e.g. https://adb-1234567890123456.7.azuredatabricks.net
+#   DATABRICKS_TOKEN   -> personal access token  (CHECK "Keep this value secret"!)
+#   DATABRICKS_JOB_ID  -> the terraform output "databricks_job_id"
+# ====================================================================
+
+# Run automatically on every push to main (trunk-based workflow)
+trigger:
+  branches:
+    include:
+      - main
+
+# Microsoft-hosted Linux agent (Terraform and Python are pre-installed)
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  # Where the notebook lives in the repo
+  notebookFile: notebooks/sales_data_processing.py
+  # Where the notebook will live inside the Databricks workspace.
+  # MUST match var.notebook_path in terraform/variables.tf
+  notebookWorkspaceDir: /Users/yefter.patino@techconsulting.tech/yefter-databricks-poc
+  notebookWorkspacePath: $(notebookWorkspaceDir)/sales_data_processing
+
+stages:
+  # ==================================================================
+  # STAGE 1 — CI: validate everything before we deploy anything
+  # ==================================================================
+  - stage: Validate
+    displayName: "CI - Validate"
+    jobs:
+      - job: ValidateAll
+        displayName: "Lint and validate code"
+        steps:
+          # If the notebook has a Python syntax error, fail fast here
+          - script: python3 -m py_compile $(notebookFile)
+            displayName: "Check Python syntax"
+
+          # Check Terraform formatting and that the code is valid.
+          # "-backend=false" = don't touch any state, just download providers.
+          - script: |
+              cd terraform
+              terraform fmt -check -recursive
+              terraform init -backend=false
+              terraform validate
+            displayName: "Validate Terraform code"
+
+          # Create a version number and SHARE it with the next stage.
+          # This is the Azure DevOps equivalent of a GitLab CI dotenv artifact:
+          # isOutput=true makes the variable readable from other stages.
+          - bash: echo "##vso[task.setvariable variable=buildVersion;isOutput=true]1.0.$(Build.BuildId)"
+            name: SetVersion
+            displayName: "Create build version (like GitLab dotenv)"
+
+          # Publish the notebook as a build artifact.
+          # Same concept as pushing a build artifact to Nexus Repository:
+          # CI produces it once, CD consumes that exact copy.
+          - task: PublishPipelineArtifact@1
+            displayName: "Publish notebook artifact (like Nexus)"
+            inputs:
+              targetPath: notebooks
+              artifact: notebook
+
+  # ==================================================================
+  # STAGE 2 — CD: deploy to Databricks and run the job
+  # ==================================================================
+  - stage: Deploy
+    displayName: "CD - Deploy to Databricks"
+    dependsOn: Validate # only runs if Validate succeeded
+    variables:
+      # Pull the output variable produced by the Validate stage.
+      # Syntax: stageDependencies.<Stage>.<Job>.outputs['<StepName>.<varName>']
+      buildVersion: $[ stageDependencies.Validate.ValidateAll.outputs['SetVersion.buildVersion'] ]
+    jobs:
+      - job: DeployNotebook
+        displayName: "Upload notebook and run job"
+        steps:
+          # We deploy the ARTIFACT from CI, not the repo, so skip checkout
+          - checkout: none
+
+          - task: DownloadPipelineArtifact@2
+            displayName: "Download notebook artifact"
+            inputs:
+              artifact: notebook
+              path: $(Pipeline.Workspace)/notebook
+
+          # Official one-line installer for the (new) Databricks CLI
+          - script: curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sudo sh
+            displayName: "Install Databricks CLI"
+
+          # Upload (import) the notebook into the workspace.
+          # The CLI authenticates with the DATABRICKS_HOST / DATABRICKS_TOKEN
+          # environment variables we map below — secret variables are NEVER
+          # passed to scripts automatically; you must map them explicitly.
+          - script: |
+              echo "Deploying build version: $(buildVersion)"
+              databricks workspace mkdirs "$(notebookWorkspaceDir)"
+              databricks workspace import "$(notebookWorkspacePath)" \
+                --file "$(Pipeline.Workspace)/notebook/sales_data_processing.py" \
+                --language PYTHON \
+                --format SOURCE \
+                --overwrite
+            displayName: "Upload notebook to workspace"
+            env:
+              DATABRICKS_HOST: $(DATABRICKS_HOST)
+              DATABRICKS_TOKEN: $(DATABRICKS_TOKEN)
+
+          # Trigger the job that Terraform created (this is the CD moment!)
+          - script: databricks jobs run-now $(DATABRICKS_JOB_ID)
+            displayName: "Trigger the Databricks job"
+            env:
+              DATABRICKS_HOST: $(DATABRICKS_HOST)
+              DATABRICKS_TOKEN: $(DATABRICKS_TOKEN)

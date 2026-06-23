@@ -1,0 +1,25 @@
+# ---------- Terraform ----------
+# Provider binaries (huge, re-downloaded by terraform init)
+.terraform/
+
+# State files contain EVERYTHING about your infra, including sensitive
+# values. They must NEVER be pushed to a public repo.
+*.tfstate
+*.tfstate.*
+
+# Your personal values (subscription ID, etc.)
+*.tfvars
+# ...but the example template IS safe to commit:
+!terraform.tfvars.example
+
+# Crash logs and plan files
+crash.log
+crash.*.log
+*.tfplan
+
+# ---------- Python ----------
+__pycache__/
+*.pyc
+
+# ---------- macOS ----------
+.DS_Store
